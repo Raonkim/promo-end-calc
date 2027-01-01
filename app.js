@@ -1,11 +1,13 @@
 import {
-  METHODS, parseDate, formatDate, addDays, validateInput, buildTimeline, buildIcs, speedCheck, reminderText, pickReminderEnd,
+  METHODS, parseDate, formatDate, addDays, validateInput, buildTimeline, buildIcs, speedCheck, reminderText, pickReminderEnd, planReminder, kstParts,
 } from './calc.js';
 
 const $ = (id) => document.getElementById(id);
 const won = (n) => `${n.toLocaleString('ko-KR')}원`;
 const ym = ({ y, m }) => `${y}년 ${m}월`;
 const kdate = ({ y, m, d }) => `${y}년 ${m}월 ${d}일`;
+const hourKo = (h) => `${h < 12 ? '오전' : '오후'} ${h % 12 || 12}시`;
+const ENDED_NOTE = '계산한 날짜가 모두 지나 알림은 만들지 않습니다. 지금 가입한 회사에 확인하세요.';
 
 // 사용자 입력은 textContent로만 화면에 넣는다(innerHTML 쓰지 않음).
 function el(tag, text, cls) {
@@ -62,10 +64,14 @@ function render(input) {
   const ends = Object.entries(state.results).map(([id, t]) => ({ id, end: formatDate(t.end) })).sort((a, b) => (a.end < b.end ? -1 : 1));
   const first = ends[0], last = ends[ends.length - 1];
   // 이미 지난 후보는 건너뛰고, 오늘 이후 가장 이른 날을 기준으로 삼는다.
-  const now = new Date();
-  const pick = pickReminderEnd(Object.values(state.results).map((t) => t.end), { y: now.getFullYear(), m: now.getMonth() + 1, d: now.getDate() });
+  const pick = pickReminderEnd(Object.values(state.results).map((t) => t.end), kstParts(new Date()).date);
   state.earliest = pick.end;
   $('headline').textContent = kdate(pick.end);
+  $('out-h').textContent = pick.allPast ? '2. 할인이 이미 끝났을 수 있습니다' : '2. 이 날짜 전에 확인하세요';
+  $('todo-h').textContent = pick.allPast ? '지금 할 일' : '그 전에 할 일';
+  $('ics').disabled = pick.allPast;
+  $('before').disabled = pick.allPast;
+  $('ics-note').textContent = pick.allPast ? ENDED_NOTE : '';
   if (pick.allPast) {
     $('range').textContent = '세 가지 계산 모두 이미 지난 날짜입니다. 할인이 이미 끝났을 수 있으니 가입한 회사에 확인하세요.';
   } else if (formatDate(pick.end) !== first.end) {
@@ -76,7 +82,7 @@ function render(input) {
       : `세는 방법에 따라 늦으면 ${kdate(state.results[last.id].end)}까지일 수 있습니다. 놓치지 않도록 가장 이른 날을 보여 드립니다.`;
   }
   $('method').value = Object.keys(state.results).find((id) => formatDate(state.results[id].end) === formatDate(pick.end)) || first.id;
-  $('reminder').value = reminderText(state.earliest, input.promoFee, input.regularFee);
+  $('reminder').value = reminderText(state.earliest, input.promoFee, input.regularFee, pick.allPast);
   $('copy-note').textContent = '';
   const diff = input.regularFee - input.promoFee;
   $('increase').textContent = diff > 0
@@ -96,23 +102,24 @@ function onSubmit(e) {
   render(input);
 }
 
+const ICS_HINT = '파일을 열어 달력에 추가한 뒤, 일정에 알림이 설정됐는지 꼭 확인하세요(달력 앱에 따라 알림이 빠질 수 있습니다).';
+
 function downloadIcs() {
   if (!state) return;
   // 알림은 오늘 이후 가장 이른 종료일 기준(놓치는 쪽보다 일찍 아는 쪽이 낫다)
   const end = state.earliest;
   const before = Math.min(60, Math.max(0, Math.trunc(Number($('before').value) || 0)));
   const now = new Date();
-  const today = { y: now.getFullYear(), m: now.getMonth() + 1, d: now.getDate() };
-  // 종료일은 남았는데 'N일 전'이 이미 지났으면 오늘로 당긴다. 종료일까지 지났으면 그대로 두고 알린다.
-  let remindDate = addDays(end, -before);
-  const pulled = formatDate(remindDate) < formatDate(today) && formatDate(end) >= formatDate(today);
-  if (pulled) remindDate = today;
-  $('ics-note').textContent = formatDate(end) < formatDate(today)
-    ? `종료일(${formatDate(end)})이 이미 지났습니다. 그래도 파일은 만들었습니다.`
-    : pulled
-      ? `${before}일 전은 이미 지나서 오늘(${kdate(today)}) 오전 9시 알림을 넣었습니다. 달력에 추가한 뒤 알림이 설정됐는지 확인하세요.`
-      : `${kdate(remindDate)} 오전 9시 알림을 넣은 파일을 만들었습니다. 파일을 열어 달력에 추가한 뒤, 달력 앱에 알림이 설정됐는지 꼭 확인하세요(앱에 따라 알림이 빠질 수 있습니다).`;
-  const ics = buildIcs({ remindDate, end, methodLabel: '가장 이른 날', regularFee: state.input.regularFee });
+  const plan = planReminder({ end, before, now });
+  if (plan.kind === 'ended') { $('ics-note').textContent = ENDED_NOTE; return; }
+  const when = `${kdate(plan.date)} ${hourKo(plan.hour)}`;
+  $('ics-note').textContent = {
+    normal: `${when}에 울리는 일정 파일을 만들었습니다. `,
+    today: `알림 날짜가 오늘이라 ${when}에 울리도록 만들었습니다. `,
+    pulled: `${before}일 전은 이미 지나서, 오늘(${when})로 당겨 만들었습니다. `,
+    tomorrow: `오늘은 시간이 늦어 내일(${when})로 만들었습니다. ${formatDate(plan.date) > formatDate(end) ? '종료일이 지난 뒤이니, 되도록 오늘 안에 먼저 확인하세요. ' : ''}`,
+  }[plan.kind] + ICS_HINT;
+  const ics = buildIcs({ remindDate: plan.date, hour: plan.hour, end, regularFee: state.input.regularFee, now });
   const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
   const a = el('a');
   a.href = url;
@@ -132,12 +139,13 @@ async function copyReminder() {
     // 클립보드 권한이 없는 환경(앱 안 브라우저 등): 글자를 선택해 두어 길게 눌러 복사하게 한다
     input.focus();
     input.select();
+    input.setSelectionRange(0, input.value.length); // iOS는 읽기 전용 칸에서 select()가 안 먹는 경우가 있다
     $('copy-note').textContent = '문구를 선택해 두었습니다. 길게 눌러 복사하세요.';
   }
 }
 
-// 카카오톡·네이버·인스타그램·페이스북·라인 앱 안 브라우저
-const IN_APP = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\//i;
+// 앱 안 브라우저: 카카오톡·네이버·인스타그램·페이스북·라인·밴드·다음·에브리타임·스레드, 그 밖의 안드로이드 웹뷰(; wv)
+const IN_APP = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|\bLine\/|BAND\/|DaumApps|everytimeApp|Barcelona|; wv\)/;
 
 function renderSpeeds() {
   const v = Number($('speed').value);

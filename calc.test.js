@@ -61,17 +61,19 @@ test('입력 검증', () => {
   assert.equal(validateInput({ start: d('2026-03-15'), months: 6.5, promoFee: 1, regularFee: 1 }).length, 1);
 });
 
-test('ics 파일 형식', () => {
+test('ics 파일 형식: KST 오전 9시는 UTC 0시', () => {
   const ics = buildIcs({
-    remindDate: d('2026-09-07'), end: d('2026-09-14'), methodLabel: '날짜, 세는 법; 테스트', regularFee: 33000,
+    remindDate: d('2026-09-07'), hour: 9, end: d('2026-09-14'), regularFee: 33000,
     now: new Date('2026-10-11T00:00:00Z'),
   });
   assert.match(ics, /^BEGIN:VCALENDAR\r\n/);
-  assert.match(ics, /DTSTART;VALUE=DATE:20260907\r\n/);
-  assert.match(ics, /DTEND;VALUE=DATE:20260908\r\n/);
+  assert.match(ics, /DTSTART:20260907T000000Z\r\n/);
+  assert.match(ics, /DTEND:20260907T003000Z\r\n/);
   assert.match(ics, /DTSTAMP:20261011T000000Z\r\n/);
-  assert.match(ics.replace(/\r\n /g, ''), /날짜\\, 세는 법\\; 테스트/);
+  assert.match(ics.replace(/\r\n /g, ''), /이후 월 33\\,000원/); // 쉼표는 이스케이프
   assert.ok(ics.endsWith('END:VCALENDAR\r\n'));
+  // 오후 3시는 UTC 6시
+  assert.match(buildIcs({ remindDate: d('2026-09-07'), hour: 15, end: d('2026-09-14'), regularFee: 1 }), /DTSTART:20260907T060000Z/);
 });
 
 test('소진 후 속도 판정', () => {
@@ -85,7 +87,7 @@ test('검수 반영: 연도 범위, 빈 값, ics 줄 접기', async () => {
   assert.equal(d('0026-03-15'), null);
   assert.equal(validateInput({ start: d('2026-03-15'), months: 6, promoFee: NaN, regularFee: NaN }).length, 2);
   const ics = buildIcs({
-    remindDate: d('2026-09-07'), end: d('2026-09-14'), methodLabel: '개통일부터 날짜로 N개월을 센다', regularFee: 33000,
+    remindDate: d('2026-09-07'), end: d('2026-09-14'), hour: 9, regularFee: 33000,
     now: new Date('2026-10-11T00:00:00Z'),
   });
   const enc = new TextEncoder();
@@ -95,12 +97,13 @@ test('검수 반영: 연도 범위, 빈 값, ics 줄 접기', async () => {
   assert.equal(foldLine(long).replace(/\r\n /g, ''), long);
 });
 
-test('ics에 그날 오전 9시 알람이 들어간다', () => {
-  const ics = buildIcs({ remindDate: d('2026-09-07'), end: d('2026-09-14'), methodLabel: 'x', regularFee: 1, now: new Date('2026-10-11T00:00:00Z') });
+test('ics 알람은 일정이 시작할 때 울린다', () => {
+  const ics = buildIcs({ remindDate: d('2026-09-07'), hour: 9, end: d('2026-09-14'), regularFee: 1, now: new Date('2026-10-11T00:00:00Z') });
   const lines = ics.replace(/\r\n /g, '').split('\r\n');
   const i = lines.indexOf('BEGIN:VALARM');
   assert.ok(i > 0);
-  assert.deepEqual([lines[i + 1], lines[i + 3], lines[i + 4], lines[i + 5]], ['ACTION:DISPLAY', 'TRIGGER;RELATED=START:PT9H', 'END:VALARM', 'END:VEVENT']);
+  assert.deepEqual([lines[i + 1], lines[i + 3], lines[i + 4], lines[i + 5]], ['ACTION:DISPLAY', 'TRIGGER:PT0S', 'END:VALARM', 'END:VEVENT']);
+  assert.ok(!ics.includes('VALUE=DATE')); // 종일 일정이 아니다
 });
 
 test('알림 문구는 날짜와 요금을 한 줄로', async () => {
@@ -116,4 +119,34 @@ test('알림 기준일은 오늘 이후의 가장 이른 후보', async () => {
   assert.equal(formatDate(pickReminderEnd(ends, d('2026-08-01')).end), '2026-09-30');
   const past = pickReminderEnd(ends, d('2026-11-05'));
   assert.deepEqual([formatDate(past.end), past.allPast], ['2026-10-31', true]);
+});
+
+test('알림 시각: 지난 시각으로는 절대 만들지 않는다', async () => {
+  const { planReminder, kstParts } = await import('./calc.js');
+  const kst = (text) => new Date(`${text}:00+09:00`);
+  const plan = (end, before, now) => { const p = planReminder({ end: d(end), before, now: kst(now) }); return [p.kind, p.date && formatDate(p.date), p.hour]; };
+  assert.deepEqual(plan('2026-10-31', 7, '2026-10-20T15:00'), ['normal', '2026-10-24', 9]);
+  assert.deepEqual(plan('2026-10-31', 7, '2026-10-24T07:00'), ['today', '2026-10-24', 9]); // 당일 아침
+  assert.deepEqual(plan('2026-10-31', 7, '2026-10-24T08:30'), ['today', '2026-10-24', 9]); // 딱 30분 전
+  assert.deepEqual(plan('2026-10-31', 7, '2026-10-24T08:31'), ['today', '2026-10-24', 10]); // 30분이 안 남음
+  assert.deepEqual(plan('2026-10-31', 7, '2026-10-24T14:10'), ['today', '2026-10-24', 15]); // 당일 오후(고친 버그)
+  assert.deepEqual(plan('2026-10-31', 7, '2026-10-28T14:40'), ['pulled', '2026-10-28', 16]);
+  assert.deepEqual(plan('2026-10-31', 7, '2026-10-28T20:31'), ['tomorrow', '2026-10-29', 9]); // 밤 9시 넘음
+  assert.deepEqual(plan('2026-10-31', 7, '2026-10-31T20:31'), ['pulled', '2026-10-31', 22]); // 마지막 날은 밤 11시까지
+  assert.deepEqual(plan('2026-10-31', 0, '2026-10-31T22:31'), ['tomorrow', '2026-11-01', 9]);
+  assert.deepEqual(plan('2026-10-31', 7, '2026-11-01T00:00'), ['ended', undefined, undefined]);
+  // 어떤 시각에 눌러도 알림은 지금보다 30분 이상 뒤
+  for (let h = 0; h < 24 * 9; h++) for (const mm of [0, 29, 30, 31, 59]) {
+    const now = new Date(kst('2026-10-23T00:00').getTime() + (h * 60 + mm) * 60000);
+    const p = planReminder({ end: d('2026-10-31'), before: 7, now });
+    if (p.kind === 'ended') continue;
+    assert.ok(Date.UTC(p.date.y, p.date.m - 1, p.date.d, p.hour - 9) - now.getTime() >= 30 * 60000, now.toISOString());
+  }
+  // 기기 시간대와 상관없이 한국 날짜
+  assert.deepEqual(kstParts(new Date('2026-12-31T15:00:00Z')), { date: { y: 2027, m: 1, d: 1 }, h: 0, min: 0 });
+});
+
+test('이미 끝난 날짜의 알림 문구는 과거형', async () => {
+  const { reminderText } = await import('./calc.js');
+  assert.match(reminderText(d('2026-08-31'), 9900, 33000, true), /2026-08-31에 끝났을 수 있음/);
 });

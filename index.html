@@ -12,7 +12,12 @@
   <meta property="og:title" content="할인 끝나면 내 요금은?">
   <meta property="og:description" content="알뜰폰 등 휴대폰 요금 할인이 언제 끝나고 그 뒤 매달 얼마인지 계산하고 달력 알림을 만듭니다. 입력값은 기기 밖으로 나가지 않습니다.">
   <meta property="og:locale" content="ko_KR">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="https://raonkim.github.io/promo-end-calc/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="할인 중 9,900원에서 할인이 끝난 뒤 33,000원으로 바뀌는 예시">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="canonical" href="https://raonkim.github.io/promo-end-calc/">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
@@ -44,7 +49,7 @@
     <p id="range" class="note"></p>
     <p id="increase" class="callout"></p>
 
-    <h3>그 전에 할 일</h3>
+    <h3 id="todo-h">그 전에 할 일</h3>
     <ul class="checklist">
       <li>가입한 회사 고객센터나 앱에서 정확한 할인 종료일을 확인하세요.</li>
       <li>요금제를 바꾸거나 해지할 생각이면, 약정·위약금·할인 반환금이 있는지 먼저 확인하세요.</li>
@@ -52,9 +57,9 @@
 
     <h3>알림 받기</h3>
     <p>위 날짜
-      <input id="before" type="number" min="0" max="60" value="7" aria-label="며칠 전"> 일 전 오전 9시 알림을 넣습니다. 달력에 추가한 뒤 알림이 설정됐는지 확인하세요.</p>
+      <input id="before" type="number" min="0" max="60" value="7" aria-label="며칠 전"> 일 전 오전 9시(한국 시간)에 알림을 넣습니다. 그 시각이 이미 지났으면 다음 알맞은 시각으로 바꿉니다.</p>
     <p><button id="ics" type="button">달력에 추가하기 (.ics 파일)</button></p>
-    <p id="inapp" class="warn" hidden>카카오톡 등 앱 안에서 열면 파일이 안 열릴 수 있어요. 화면 오른쪽 위 메뉴에서 '다른 브라우저로 열기'를 누르거나, 아래 문구를 복사해 메모·알람 앱에 붙여 넣으세요.</p>
+    <p id="inapp" class="warn" hidden>카카오톡 등 앱 안에서 열면 파일이 안 열릴 수 있어요. 화면의 메뉴(⋮ 또는 …)에서 '다른 브라우저로 열기'를 누르거나, 아래 문구를 복사해 메모·알람 앱에 붙여 넣으세요.</p>
     <p id="ics-note" class="note" aria-live="polite"></p>
     <label>알림 문구 <input id="reminder" type="text" readonly></label>
     <p><button id="copy" type="button" class="secondary">문구 복사</button> <span id="copy-note" class="note" aria-live="polite"></span></p>

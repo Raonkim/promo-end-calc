@@ -105,29 +105,54 @@ export function buildTimeline({ method, start, months, promoFee, regularFee, ext
   };
 }
 
-// 달력 알림(.ics) 본문. 종일 일정 하나. 사용자 기기 안에서만 만든다.
-export function buildIcs({ remindDate, end, methodLabel, regularFee, now = new Date() }) {
-  const ymd = (dt) => formatDate(dt).replaceAll('-', '');
-  const next = addDays(remindDate, 1);
-  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+// 한국 시각(KST, UTC+9, 서머타임 없음) 기준 날짜와 시각. 기기 시간대와 상관없이 같은 결과를 낸다.
+export function kstParts(now) {
+  const t = new Date(now.getTime() + 9 * 3600 * 1000);
+  return { date: { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() }, h: t.getUTCHours(), min: t.getUTCMinutes() };
+}
+
+// 알림을 언제 울릴지 정한다. 이미 지난 시각의 알림은 울리지 않으므로 절대 만들지 않는다.
+// kind: normal(정한 날 9시) | today(정한 날이 오늘) | pulled(정한 날이 지나 오늘로 당김) | tomorrow(오늘은 늦어 내일 9시) | ended(종료일이 지남)
+export function planReminder({ end, before, now }) {
+  const { date: today, h, min } = kstParts(now);
+  const before2 = (a, b) => formatDate(a) < formatDate(b);
+  if (before2(end, today)) return { kind: 'ended' };
+  const wanted = addDays(end, -before);
+  if (before2(today, wanted)) return { kind: 'normal', date: wanted, hour: 9 };
+  // 파일을 달력에 넣을 시간을 30분 이상 남기고, 그 뒤 첫 정시를 고른다(아침 9시보다 이르지 않게).
+  const soonest = Math.max(9, Math.ceil((h * 60 + min + 30) / 60));
+  const tomorrow = addDays(today, 1);
+  // 밤 9시가 넘으면 내일 아침으로 미루되, 종료일이 오늘이면 밤 11시까지는 오늘 울린다.
+  const latest = before2(end, tomorrow) ? 23 : 21;
+  if (soonest > latest) return { kind: 'tomorrow', date: tomorrow, hour: 9 };
+  return { kind: before2(wanted, today) ? 'pulled' : 'today', date: today, hour: soonest };
+}
+
+// 달력 알림(.ics) 본문. 사용자 기기 안에서만 만든다.
+// 종일 일정에 붙인 알람은 달력 앱에 따라 무시될 수 있어, 정한 시각에 시작하는 30분 일정 + 시작할 때 알람으로 만든다.
+// 시각은 UTC로 적는다(KST - 9시간). 시간대 정의 없이도 모든 앱이 같은 시각으로 읽는다.
+export function buildIcs({ remindDate, hour, end, regularFee, now = new Date() }) {
+  const utc = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const startMs = Date.UTC(remindDate.y, remindDate.m - 1, remindDate.d, hour - 9);
   const esc = (s) => String(s).replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\n/g, '\\n');
+  const title = esc('휴대폰 요금 할인 종료 확인');
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//promo-end//KO',
     'CALSCALE:GREGORIAN',
     'BEGIN:VEVENT',
-    `UID:${ymd(remindDate)}-${ymd(end)}@promo-end`,
-    `DTSTAMP:${stamp}`,
-    `DTSTART;VALUE=DATE:${ymd(remindDate)}`,
-    `DTEND;VALUE=DATE:${ymd(next)}`,
-    `SUMMARY:${esc('휴대폰 요금 할인 종료 확인')}`,
-    `DESCRIPTION:${esc(`할인 종료 예정일 ${formatDate(end)} (${methodLabel} 기준 계산). 이후 월 ${regularFee.toLocaleString('ko-KR')}원. 실제 날짜는 계약서·이용약관으로 확인하세요.`)}`,
-    // 종일 일정은 기기 설정에 따라 알림이 안 울릴 수 있어, 그날 오전 9시 알람을 직접 넣는다.
+    `UID:${utc(startMs)}-${formatDate(end)}@promo-end`,
+    `DTSTAMP:${utc(now.getTime())}`,
+    `DTSTART:${utc(startMs)}`,
+    `DTEND:${utc(startMs + 30 * 60 * 1000)}`,
+    `SUMMARY:${title}`,
+    `DESCRIPTION:${esc(`할인 종료 예정일 ${formatDate(end)} (남은 날짜 중 가장 이른 계산). 이후 월 ${regularFee.toLocaleString('ko-KR')}원. 실제 날짜는 계약서·이용약관으로 확인하세요.`)}`,
+    'TRANSP:TRANSPARENT',
     'BEGIN:VALARM',
     'ACTION:DISPLAY',
-    `DESCRIPTION:${esc('휴대폰 요금 할인 종료 확인')}`,
-    'TRIGGER;RELATED=START:PT9H',
+    `DESCRIPTION:${title}`,
+    'TRIGGER:PT0S',
     'END:VALARM',
     'END:VEVENT',
     'END:VCALENDAR',
@@ -167,10 +192,10 @@ export function speedCheck(mbps) {
 }
 
 // 달력 파일이 안 열리는 환경(카카오톡 안 등)을 위해 메모·알람 앱에 붙여 넣을 한 줄
-export function reminderText(end, promoFee, regularFee) {
+export function reminderText(end, promoFee, regularFee, ended = false) {
   const diff = regularFee - promoFee;
   const more = diff > 0 ? `(지금보다 ${diff.toLocaleString('ko-KR')}원 많음)` : '';
-  return `휴대폰 요금 할인이 ${formatDate(end)}에 끝날 수 있음. 이후 월 ${regularFee.toLocaleString('ko-KR')}원${more}. 가입한 회사에 정확한 종료일 확인하기.`;
+  return `휴대폰 요금 할인이 ${formatDate(end)}${ended ? '에 끝났을 수 있음' : '에 끝날 수 있음'}. 이후 월 ${regularFee.toLocaleString('ko-KR')}원${more}. 가입한 회사에 정확한 종료일 확인하기.`;
 }
 
 // 알림 기준일: 오늘 이후(오늘 포함) 후보 중 가장 이른 날. 모두 지났으면 가장 늦은 날과 함께 allPast를 알린다.
